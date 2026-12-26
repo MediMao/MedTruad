@@ -84,10 +84,28 @@
   if (!HEX.test(urlK)) urlK = '';
   var saved = lsGet('mt.token');
   var use = '';
-  if (urlK && urlK !== lsGet('mt.urlk')) { use = urlK; lsSet('mt.urlk', urlK); lsSet('mt.token', urlK); }
+  if (urlK && urlK !== lsGet('mt.urlk')) { if (urlK !== saved) lsSet('mt.bank', ''); use = urlK; lsSet('mt.urlk', urlK); lsSet('mt.token', urlK); }
   else if (HEX.test(saved)) use = saved;
   else if (saved !== '-') use = urlK;
   var key = use ? '&k=' + use : '';
+
+  /* v16: คลังเคสที่แอปฝากไว้ (mt.bank) → เปิดแอปครั้งถัดไปหน้า Play ขึ้นทันที
+     ให้คืนเฉพาะรหัสที่ใช้อยู่ (id = รหัส 16 ตัวแรก) · ออกจากระบบ/เปลี่ยนรหัส = ลบ · เขียนไม่ได้ (เต็ม/โหมดส่วนตัว) = ไม่จำ
+     แอปเป็นคนตัดสินว่าข้อมูลยังถูกพอจะใช้ไหม · หน้าห่อแค่เก็บ */
+  var BANK_MAX = 2000000;
+  function bankId() { var t = lsGet('mt.token'); return HEX.test(t) ? t.slice(0, 16) : ''; }
+  function bankGet(id) {
+    var raw = lsGet('mt.bank');
+    if (!raw || !id || id !== bankId()) return '';
+    try { return JSON.parse(raw).id === id ? raw : ''; } catch (e) { return ''; }
+  }
+  function bankSet(raw) {
+    var id = bankId();
+    if (!id || raw.length > BANK_MAX) return false;
+    try { if (JSON.parse(raw).id !== id) return false; } catch (e) { return false; }
+    lsSet('mt.bank', raw);
+    return true;
+  }
 
   /* B1.2: ?debug=1 → แถบเล็กมุมล่างบอกว่าได้ข้อความจากแอปไหม · จำรหัสไว้หรือยัง (ใช้ตรวจบน iPhone) */
   var DBG = /[?&]debug=1(&|$)/.test(location.search);
@@ -101,7 +119,12 @@
     }
     if (msg) dbgLog.push((ok ? '✓ ' : '✗ ') + msg + (ok ? '' : '  (' + origin + ')'));
     var t = lsGet('mt.token');
-    dbgBox.textContent = 'MedTruad debug · ใช้รหัส: ' + (use ? 'มี (' + use.slice(0, 6) + '…)' : 'ไม่มี') + ' · จำไว้: ' + (HEX.test(t) ? t.slice(0, 6) + '…' : (t || 'ไม่มี')) + '\n' + dbgLog.slice(-6).join('\n');
+    dbgBox.textContent = 'MedTruad debug · ใช้รหัส: ' + (use ? 'มี (' + use.slice(0, 6) + '…)' : 'ไม่มี') + ' · จำไว้: ' + (HEX.test(t) ? t.slice(0, 6) + '…' : (t || 'ไม่มี')) + '\nคลังเคสที่จำไว้: ' + bankInfo() + '\n' + dbgLog.slice(-6).join('\n');
+  }
+  function bankInfo() {
+    var raw = lsGet('mt.bank');
+    if (!raw) return 'ไม่มี';
+    try { var x = JSON.parse(raw); return x.bank.cases.length + ' เคส · ' + Math.round(raw.length / 1024) + ' KB · เก็บเมื่อ ' + new Date(x.at).toLocaleString('th-TH'); } catch (e) { return 'อ่านไม่ได้'; }
   }
   var direct = EXEC + (use ? '?k=' + use : '');
 
@@ -143,7 +166,7 @@
     window.addEventListener('message', function (e) {
       if (typeof e.data !== 'string' || e.data.indexOf('medtruad:') !== 0) return;
       var mine = fromApp(e);
-      dbg(e.data.replace(/^(medtruad:token:)[0-9a-f]{58}/, '$1…'), mine, e.origin);
+      dbg(e.data.slice(0, 90).replace(/^(medtruad:token:)[0-9a-f]{58}/, '$1…').replace(/^(medtruad:bankreq:)[0-9a-f]{10}/, '$1…').replace(/^(medtruad:bankput:)[^]*$/, '$1' + Math.round(e.data.length / 1024) + ' KB'), mine, e.origin);
       if (!mine) return;
       if (e.data === 'medtruad:ready') {
         /* SP1: บอกแอปว่าแตะไอคอนถึงหน้าแรกขึ้นใช้กี่ ms (แอปบันทึกเป็น event app_load) */
@@ -156,9 +179,16 @@
       else if (e.data === 'medtruad:tabs:0') body.classList.remove('tabs');
       else if (e.data.indexOf('medtruad:token:') === 0) {
         var t = e.data.slice(15);
+        if (t !== lsGet('mt.token')) lsSet('mt.bank', '');   /* v16: ออกจากระบบ/เปลี่ยนบัญชี */
         lsSet('mt.token', HEX.test(t) ? t : '-');
         dbg('', true);
       }
+      /* v16: ข้อมูลมีชื่อเพื่อน → ตอบเฉพาะหน้าต่างและ origin ที่ถามมา (ไม่ใช้ '*') */
+      else if (e.data.indexOf('medtruad:bankreq:') === 0) {
+        var b = bankGet(e.data.slice(17));
+        try { e.source.postMessage('medtruad:bank:' + (b || '-'), e.origin); } catch (err) { /* แอปรอไม่เกิน 0.3 วิ แล้วโหลดเอง */ }
+      }
+      else if (e.data.indexOf('medtruad:bankput:') === 0) { bankSet(e.data.slice(17)); dbg('', true); }
     });
     /* B1.3: วัดขอบจอ (safe area) แล้วส่งให้ทุกชั้นใต้ iframe ของเรา · แอปรับเฉพาะข้อความจาก window.top
        ตัวเลขขอบจอไม่ใช่ข้อมูลส่วนตัว จึงส่งแบบ '*' ได้ (เข้าถึง .frames ข้ามเว็บได้) · หมุนจอ/แถบ Safari ยุบ-ขยาย → ส่งใหม่ */
